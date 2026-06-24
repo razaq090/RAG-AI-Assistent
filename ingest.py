@@ -1,17 +1,21 @@
 """
-Step 1: Ingest documents -> chunk -> embed -> save FAISS index.
-Run this whenever you add or update files in the documents/ folder.
+Step 1: Ingest documents -> chunk -> embed -> upsert to Pinecone.
 """
 
 import os
+from dotenv import load_dotenv
+
+# Load environment variables from .env file locally
+load_dotenv()
+
 from langchain_community.document_loaders import PyPDFLoader, TextLoader
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_community.vectorstores import FAISS
+from langchain_pinecone import PineconeVectorStore
 
 DOCS_DIR = "documents"
-INDEX_DIR = "faiss_index"
 EMBED_MODEL = "all-MiniLM-L6-v2"
+PINECONE_INDEX_NAME = "rag-index"
 
 
 def load_single_document(path):
@@ -25,35 +29,19 @@ def load_single_document(path):
 def main():
     import sys
 
-    # 1. Determine which files to process
+    # Ensure Pinecone API key is set
+    if not os.environ.get("PINECONE_API_KEY"):
+        print("Error: PINECONE_API_KEY environment variable is not set.")
+        return
+
+    embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
+
     target_file = None
     if len(sys.argv) > 1:
         target_file = sys.argv[1]
 
-    embeddings = HuggingFaceEmbeddings(model_name=EMBED_MODEL)
-
-    # 2. Check if we want to run incrementally
-    vectorstore = None
-    existing_sources = set()
-
-    if os.path.exists(INDEX_DIR):
-        print(f"Loading existing FAISS index from {INDEX_DIR}...")
-        try:
-            vectorstore = FAISS.load_local(
-                INDEX_DIR, embeddings, allow_dangerous_deserialization=True
-            )
-            # Retrieve already indexed source file paths (normalized)
-            for doc in vectorstore.docstore._dict.values():
-                src = doc.metadata.get("source")
-                if src:
-                    existing_sources.add(os.path.normpath(src))
-        except Exception as e:
-            print(f"Warning: could not load existing index: {e}")
-
-    # 3. Load new or all documents
     docs = []
     if target_file:
-        # User specified a specific file to index
         norm_path = os.path.normpath(target_file)
         if os.path.exists(norm_path):
             print(f"Loading specified file: {norm_path}...")
@@ -62,38 +50,16 @@ def main():
             print(f"Error: Specified file does not exist: {norm_path}")
             return
     else:
-        # Scan documents directory
         if not os.path.exists(DOCS_DIR):
             print(f"Error: documents directory '{DOCS_DIR}' not found.")
             return
 
         print("Scanning documents directory...")
-        all_files = []
         for fname in os.listdir(DOCS_DIR):
             path = os.path.join(DOCS_DIR, fname)
             if os.path.isfile(path) and fname.lower().endswith((".pdf", ".txt", ".md")):
-                all_files.append(path)
-
-        # Filter files that are already indexed if index exists
-        files_to_load = []
-        for path in all_files:
-            norm_path = os.path.normpath(path)
-            if norm_path in existing_sources:
-                print(f"Skipping already indexed file: {path}")
-            else:
-                files_to_load.append(path)
-
-        if not files_to_load:
-            if vectorstore:
-                print("No new documents found. Vector store is up to date.")
-                return
-            else:
-                print("No documents found to build a new index.")
-                return
-
-        print(f"Loading {len(files_to_load)} new document(s)...")
-        for path in files_to_load:
-            docs.extend(load_single_document(path))
+                print(f"Loading {path}...")
+                docs.extend(load_single_document(path))
 
     if not docs:
         print("No content loaded.")
@@ -104,17 +70,16 @@ def main():
         chunk_overlap=120,
     )
     chunks = splitter.split_documents(docs)
-    print(f"Split new content into {len(chunks)} chunks.")
+    print(f"Split content into {len(chunks)} chunks. Upserting to Pinecone...")
 
-    if vectorstore:
-        print("Adding new chunks to existing FAISS index...")
-        vectorstore.add_documents(chunks)
-    else:
-        print("Building a new FAISS index from scratch...")
-        vectorstore = FAISS.from_documents(chunks, embeddings)
-
-    vectorstore.save_local(INDEX_DIR)
-    print(f"Done. Index saved to ./{INDEX_DIR}")
+    # Upsert to Pinecone (will automatically use PINECONE_API_KEY from environment)
+    PineconeVectorStore.from_documents(
+        documents=chunks,
+        embedding=embeddings,
+        index_name=PINECONE_INDEX_NAME
+    )
+    
+    print(f"Done. Vectors uploaded to Pinecone index: {PINECONE_INDEX_NAME}")
 
 
 if __name__ == "__main__":

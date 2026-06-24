@@ -4,7 +4,9 @@ langchain-ollama
 langchain-groq
 langchain-huggingface
 sentence-transformers
-faiss-cpu
+pinecone-client
+langchain-pinecone
+python-dotenv
 pypdf
 fastapi
 uvicorn
