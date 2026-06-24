@@ -1,0 +1,8 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+documents/
+faiss_index/
+vector_db/
+.env
